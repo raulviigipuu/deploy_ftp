@@ -206,8 +206,10 @@ const ftpTimeout = 10 * time.Second
 
 func dialFTP(cfg *config.Config, log ftpLog) (*ftp.ServerConn, error) {
 	tlsConfig := &tls.Config{
+		ServerName:         cfg.FTPHost,
 		InsecureSkipVerify: true, // allow self-signed certs
 		MaxVersion:         cfg.TLSMaxVersion,
+		ClientSessionCache: tls.NewLRUClientSessionCache(32),
 	}
 	if log.debug {
 		tlsConfig.VerifyConnection = func(state tls.ConnectionState) error {
@@ -231,7 +233,10 @@ func dialFTP(cfg *config.Config, log ftpLog) (*ftp.ServerConn, error) {
 				return socket, nil // the client upgrades this socket after AUTH TLS
 			}
 			// With a custom dialer, the caller wraps data sockets in TLS.
-			return tls.Client(socket, tlsConfig), nil
+			return &tlsDataConn{
+				Conn: tls.Client(socket, tlsConfig),
+				raw:  conn,
+			}, nil
 		}),
 	}
 	if log.debug {
@@ -267,6 +272,30 @@ func (c *ftpSocket) Write(p []byte) (int, error) {
 		return 0, err
 	}
 	return c.Conn.Write(p)
+}
+
+// tlsDataConn performs a graceful TLS shutdown on Close so the server can
+// finish reading uploaded data and any post-handshake TLS 1.3 records
+// (such as NewSessionTicket) are drained before closing the TCP socket.
+// Closing a TCP socket with unread data in the receive buffer sends a TCP RST,
+// which causes servers like Pure-FTPd to abort uploads with 451.
+type tlsDataConn struct {
+	*tls.Conn
+	raw net.Conn
+}
+
+func (c *tlsDataConn) Close() error {
+	if c.Conn.ConnectionState().HandshakeComplete {
+		if err := c.Conn.CloseWrite(); err == nil {
+			if cw, ok := c.raw.(interface{ CloseWrite() error }); ok {
+				_ = cw.CloseWrite()
+			}
+			// Drain TLS 1.3 post-handshake messages and wait for peer close_notify/EOF.
+			var buf [1]byte
+			_, _ = c.Conn.Read(buf[:])
+		}
+	}
+	return c.Conn.Close()
 }
 
 type ftpLog struct {
