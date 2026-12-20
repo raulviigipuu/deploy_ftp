@@ -1,6 +1,6 @@
 module github.com/raulviigipuu/deploy_ftp
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/jlaffaye/ftp v0.2.4

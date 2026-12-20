@@ -70,6 +70,11 @@ func main() {
 		return
 	}
 
+	if len(cfg.Map) == 0 {
+		logx.Info("⚠️ upload_map.json has no entries — nothing to upload.")
+		return
+	}
+
 	// Files
 	logx.Info("📦 Upload plan:")
 	missing := 0
